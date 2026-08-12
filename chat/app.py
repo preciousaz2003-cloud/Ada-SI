@@ -179,8 +179,34 @@ TOOL_RUNTIME_URL = os.environ.get("TOOL_RUNTIME_URL", "http://tool-runtime:8090"
 )
 
 STATIC_DIR = Path(__file__).parent / "static"
-MAX_TOOL_ITERATIONS = 5
+DEFAULT_MAX_TOOL_ITERATIONS = 12
+HARD_MAX_TOOL_ITERATIONS = 20
+TOOL_LIMIT_FINAL_PROMPT = (
+    "You have reached the maximum number of tool iterations for this request. "
+    "Provide your best answer using only information already collected above. "
+    "Do not call any tools. Clearly identify anything you could not verify "
+    "from the collected information."
+)
 PLAN_TTL_SECONDS = 3600
+
+
+def resolve_max_tool_iterations(raw: str | None = None) -> int:
+    """Resolve MAX_TOOL_ITERATIONS from env (or raw). Default 12, hard max 20."""
+    if raw is None:
+        raw = os.environ.get("MAX_TOOL_ITERATIONS")
+    text = (raw or "").strip()
+    if not text:
+        return DEFAULT_MAX_TOOL_ITERATIONS
+    try:
+        value = int(text)
+    except ValueError:
+        return DEFAULT_MAX_TOOL_ITERATIONS
+    if value < 1:
+        return DEFAULT_MAX_TOOL_ITERATIONS
+    return min(value, HARD_MAX_TOOL_ITERATIONS)
+
+
+MAX_TOOL_ITERATIONS = resolve_max_tool_iterations()
 
 PENDING_PLANS: dict[str, dict] = {}
 RUN_CANCEL_FLAGS: set[str] = set()
@@ -307,10 +333,11 @@ async def stream_lite_model_turn(
     run_id: str,
     lite_model: str,
     working_messages: list[dict],
-    tools: list[dict],
+    tools: list[dict] | None,
     *,
     reasoning_effort: str | None = None,
     gemini_google_search: bool = False,
+    tools_enabled: bool = True,
 ):
     """Stream one lite-model completion; yield OpenAI SSE strings and final message."""
     chunk_id = new_stream_chunk_id()
@@ -320,6 +347,8 @@ async def stream_lite_model_turn(
     saw_tool_call = False
     think_parser = ThinkStreamParser()
     search_sources_acc: dict[str, dict[str, str]] = {}
+    effective_tools = tools if tools_enabled else None
+    effective_gemini_search = gemini_google_search if tools_enabled else False
 
     log_debug(run_id, "LITE_MODEL", f"streaming completion model={lite_model}")
 
@@ -328,18 +357,18 @@ async def stream_lite_model_turn(
         litellm_headers(),
         lite_model,
         working_messages,
-        tools=tools,
+        tools=effective_tools,
         reasoning_effort=reasoning_effort or LITE_MODEL_REASONING_EFFORT,
-        gemini_google_search=gemini_google_search,
+        gemini_google_search=effective_gemini_search,
     ):
-        if gemini_google_search:
+        if effective_gemini_search:
             merge_search_sources(
                 search_sources_acc,
                 extract_search_sources_from_chunk(chunk),
             )
 
         tc_deltas = extract_stream_tool_calls(chunk)
-        if tc_deltas:
+        if tc_deltas and tools_enabled:
             saw_tool_call = True
             merge_tool_call_delta(tool_calls_acc, tc_deltas)
             log_stream_delta(run_id, "lite_model", "tool_call_fragment", str(tc_deltas))
@@ -365,7 +394,7 @@ async def stream_lite_model_turn(
                     )
                 )
 
-    tool_calls = tool_calls_from_acc(tool_calls_acc)
+    tool_calls = tool_calls_from_acc(tool_calls_acc) if tools_enabled else []
     message: dict = {"role": "assistant", "content": content_acc or None}
     if tool_calls:
         message["tool_calls"] = tool_calls
@@ -378,7 +407,7 @@ async def stream_lite_model_turn(
         tool_calls=tool_calls,
     )
 
-    if gemini_google_search:
+    if effective_gemini_search:
         merge_search_sources(
             search_sources_acc,
             extract_search_sources_from_message(message),
@@ -562,6 +591,7 @@ async def run_agent_stream(
     tool_names = [
         (t.get("function") or t).get("name", "?") for t in tools
     ]
+    max_tool_iterations = resolve_max_tool_iterations()
     log_chat_request(
         run_id,
         lite_model=lite_model,
@@ -570,8 +600,8 @@ async def run_agent_stream(
         tool_names=tool_names,
     )
 
-    for iteration in range(MAX_TOOL_ITERATIONS):
-        log_debug(run_id, "AGENT", f"iteration {iteration + 1}/{MAX_TOOL_ITERATIONS}")
+    for iteration in range(max_tool_iterations):
+        log_debug(run_id, "AGENT", f"iteration {iteration + 1}/{max_tool_iterations}")
         if is_run_cancelled(run_id) or await request.is_disconnected():
             for event in cancelled_events(run_id, "lite_model", model=lite_model):
                 yield event
@@ -1078,15 +1108,68 @@ async def run_agent_stream(
         yield {"_event": "done"}
         return
 
-    raise HTTPException(
-        status_code=502,
-        detail=f"Exceeded maximum tool iterations ({MAX_TOOL_ITERATIONS}).",
+    # Tool iteration budget exhausted — one final answer turn with tools disabled.
+    if is_run_cancelled(run_id) or await request.is_disconnected():
+        for event in cancelled_events(run_id, "lite_model", model=lite_model):
+            yield event
+        return
+
+    log_debug(
+        run_id,
+        "AGENT",
+        f"tool limit reached ({max_tool_iterations}); forcing final answer without tools",
     )
+    yield process_step(
+        run_id,
+        "lite_model",
+        "Composing final answer (tool limit)",
+        "active",
+        model=lite_model,
+    )
+
+    final_messages = list(working_messages) + [
+        {"role": "user", "content": TOOL_LIMIT_FINAL_PROMPT}
+    ]
+    message = None
+    async for item in stream_lite_model_turn(
+        run_id,
+        lite_model,
+        final_messages,
+        None,
+        reasoning_effort=reasoning_effort,
+        gemini_google_search=False,
+        tools_enabled=False,
+    ):
+        if isinstance(item, str):
+            yield item
+            continue
+        if item.get("_event") == "message":
+            message = item["message"]
+
+    if is_run_cancelled(run_id) or await request.is_disconnected():
+        for event in cancelled_events(run_id, "lite_model", model=lite_model):
+            yield event
+        return
+
+    if message is None:
+        raise HTTPException(status_code=502, detail="LiteLLM returned no response.")
+
+    yield process_step(
+        run_id, "lite_model", "Lite model responded", "done", model=lite_model
+    )
+    yield {"_event": "done"}
 
 
 @app.get("/")
 async def index() -> FileResponse:
-    return FileResponse(STATIC_DIR / "index.html")
+    return FileResponse(
+        STATIC_DIR / "index.html",
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        },
+    )
 
 
 @app.get("/api/config")

@@ -1,6 +1,7 @@
 {
   "approved_packages": [
     "comtypes; sys_platform == 'win32'",
+    "ddgs==9.14.4",
     "pycaw; sys_platform == 'win32'"
   ]
 }

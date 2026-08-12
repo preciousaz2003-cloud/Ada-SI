@@ -57,13 +57,22 @@ export async function runScoutResumeStream({
   const assistantId = store.addAssistantMessage()
   store.setIsSending(true)
   store.setStatus('')
+  stopTtsPlayback()
 
   let ttsBuffer = ''
   let ttsCursor = 0
   let ttsQueue: TtsSentenceQueue | null = null
   if (store.ttsEnabled) {
-    ttsQueue = startTtsQueue(resolveTtsVoiceId(store.ttsVoiceId), (error) => {
-      store.setStatus(`Voice playback failed: ${error.message}`, true)
+    ttsQueue = startTtsQueue({
+      provider: store.ttsProvider,
+      elevenLabsVoiceId: resolveTtsVoiceId(store.ttsVoiceId),
+      browserVoiceURI: store.ttsBrowserVoiceURI,
+      rate: store.ttsBrowserRate,
+      pitch: store.ttsBrowserPitch,
+      volume: store.ttsBrowserVolume,
+      onError: (error) => {
+        store.setStatus(`Voice playback failed: ${error.message}`, true)
+      },
     })
   }
 

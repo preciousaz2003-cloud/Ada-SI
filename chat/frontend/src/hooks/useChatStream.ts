@@ -8,7 +8,6 @@ import {
 } from '../types/events'
 import { syncScoutDisplayName } from '../lib/syncScoutDisplayName'
 import { buildMessages, useAppStore } from '../state/store'
-import { resolveTtsVoiceId } from '../utils/ttsVoice'
 import { appendTtsDelta, flushTtsTail } from '../utils/ttsText'
 import { useTtsPlayback } from './useTtsPlayback'
 import type { TtsSentenceQueue } from '../lib/ttsPlayback'
@@ -109,7 +108,7 @@ export function useChatStream() {
       const runId = json.run_id
       store.registerBuildSteps(runId)
 
-      let item = store.findToolPlanByRun(runId, true)
+      const item = store.findToolPlanByRun(runId, true)
       if (item) {
         store.updateToolPlanCard(item.id, {
           planId: json.plan_id,
@@ -197,7 +196,7 @@ export function useChatStream() {
       let ttsCursor = 0
       let ttsQueue: TtsSentenceQueue | null = null
       if (store.ttsEnabled) {
-        ttsQueue = createQueue(resolveTtsVoiceId(store.ttsVoiceId), (ttsError) => {
+        ttsQueue = createQueue((ttsError) => {
           store.setStatus(`Voice playback failed: ${ttsError.message}`, true)
         })
       }

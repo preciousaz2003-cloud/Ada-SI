@@ -2,15 +2,35 @@ import { create } from 'zustand'
 import {
   BUILD_STEPS,
   CHAT_MODEL_STORAGE_KEY,
+  DEFAULT_TTS_BROWSER_PITCH,
+  DEFAULT_TTS_BROWSER_RATE,
+  DEFAULT_TTS_BROWSER_VOLUME,
+  DEFAULT_TTS_PROVIDER,
+  DEFAULT_WAKE_PHRASE,
   GEMINI_GOOGLE_SEARCH_STORAGE_KEY,
   PROGRESSION_STORAGE_KEY,
   SECOND_MODEL_STORAGE_KEY,
   THINKING_EFFORT_STORAGE_KEY,
+  TTS_BROWSER_PITCH_STORAGE_KEY,
+  TTS_BROWSER_RATE_STORAGE_KEY,
+  TTS_BROWSER_VOICE_URI_STORAGE_KEY,
+  TTS_BROWSER_VOLUME_STORAGE_KEY,
   TTS_ENABLED_STORAGE_KEY,
+  TTS_PROVIDER_STORAGE_KEY,
   TTS_VOICE_ID_STORAGE_KEY,
   VIEWER_PHASES,
+  WAKE_PHRASE_ENABLED_STORAGE_KEY,
+  WAKE_PHRASE_STORAGE_KEY,
   type SettingsSection,
+  type TtsProvider,
 } from '../constants'
+import { stopTtsPlayback } from '../lib/ttsPlayback'
+import {
+  clampSpeechPitch,
+  clampSpeechRate,
+  clampSpeechVolume,
+} from '../utils/browserVoices'
+import { normalizeWakePhrase } from '../utils/wakePhrase'
 import { EMPTY_PROMPTS, createEmptyEffectivePrompts } from '../components/toolbar/promptSections'
 import type {
   AppConfig,
@@ -100,7 +120,14 @@ type AppState = {
   thinkingEffort: ReasoningEffort
   geminiGoogleSearch: boolean
   ttsEnabled: boolean
+  ttsProvider: TtsProvider
   ttsVoiceId: string
+  ttsBrowserVoiceURI: string
+  ttsBrowserRate: number
+  ttsBrowserPitch: number
+  ttsBrowserVolume: number
+  wakePhraseEnabled: boolean
+  wakePhrase: string
   prompts: PromptsConfig
   effectivePrompts: EffectivePrompts
   settingsOpen: boolean
@@ -136,7 +163,14 @@ type AppState = {
   setThinkingEffort: (effort: ReasoningEffort) => void
   setGeminiGoogleSearch: (enabled: boolean) => void
   setTtsEnabled: (enabled: boolean) => void
+  setTtsProvider: (provider: TtsProvider) => void
   setTtsVoiceId: (voiceId: string) => void
+  setTtsBrowserVoiceURI: (voiceURI: string) => void
+  setTtsBrowserRate: (rate: number) => void
+  setTtsBrowserPitch: (pitch: number) => void
+  setTtsBrowserVolume: (volume: number) => void
+  setWakePhraseEnabled: (enabled: boolean) => void
+  setWakePhrase: (phrase: string) => void
   setPrompts: (prompts: PromptsConfig, effective: EffectivePrompts) => void
   setSettingsOpen: (open: boolean) => void
   openSettings: (section?: SettingsSection) => void
@@ -236,6 +270,25 @@ function loadStorage(key: string): string {
   return localStorage.getItem(key) || ''
 }
 
+function loadTtsProvider(): TtsProvider {
+  const raw = localStorage.getItem(TTS_PROVIDER_STORAGE_KEY)
+  return raw === 'browser' ? 'browser' : DEFAULT_TTS_PROVIDER
+}
+
+function loadWakePhrase(): string {
+  const raw = localStorage.getItem(WAKE_PHRASE_STORAGE_KEY)
+  if (raw == null) return DEFAULT_WAKE_PHRASE
+  const normalized = normalizeWakePhrase(raw)
+  return normalized || DEFAULT_WAKE_PHRASE
+}
+
+function loadNumberStorage(key: string, fallback: number, clamp: (value: number) => number): number {
+  const raw = localStorage.getItem(key)
+  if (raw == null || raw === '') return fallback
+  const parsed = Number(raw)
+  return clamp(parsed)
+}
+
 function loadPlayerProgress(): PlayerProgress {
   try {
     const raw = localStorage.getItem(PROGRESSION_STORAGE_KEY)
@@ -309,7 +362,26 @@ export const useAppStore = create<AppState>((set, get) => ({
   thinkingEffort: normalizeReasoningEffort(loadStorage(THINKING_EFFORT_STORAGE_KEY)),
   geminiGoogleSearch: loadBooleanStorage(GEMINI_GOOGLE_SEARCH_STORAGE_KEY),
   ttsEnabled: loadBooleanStorage(TTS_ENABLED_STORAGE_KEY),
+  ttsProvider: loadTtsProvider(),
   ttsVoiceId: loadStorage(TTS_VOICE_ID_STORAGE_KEY),
+  ttsBrowserVoiceURI: loadStorage(TTS_BROWSER_VOICE_URI_STORAGE_KEY),
+  ttsBrowserRate: loadNumberStorage(
+    TTS_BROWSER_RATE_STORAGE_KEY,
+    DEFAULT_TTS_BROWSER_RATE,
+    clampSpeechRate,
+  ),
+  ttsBrowserPitch: loadNumberStorage(
+    TTS_BROWSER_PITCH_STORAGE_KEY,
+    DEFAULT_TTS_BROWSER_PITCH,
+    clampSpeechPitch,
+  ),
+  ttsBrowserVolume: loadNumberStorage(
+    TTS_BROWSER_VOLUME_STORAGE_KEY,
+    DEFAULT_TTS_BROWSER_VOLUME,
+    clampSpeechVolume,
+  ),
+  wakePhraseEnabled: loadBooleanStorage(WAKE_PHRASE_ENABLED_STORAGE_KEY),
+  wakePhrase: loadWakePhrase(),
   prompts: EMPTY_PROMPTS,
   effectivePrompts: createEmptyEffectivePrompts(),
   settingsOpen: false,
@@ -358,11 +430,47 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   setTtsEnabled: (enabled) => {
     localStorage.setItem(TTS_ENABLED_STORAGE_KEY, enabled ? 'true' : 'false')
+    if (!enabled) {
+      stopTtsPlayback()
+    }
     set({ ttsEnabled: enabled })
+  },
+  setTtsProvider: (provider) => {
+    localStorage.setItem(TTS_PROVIDER_STORAGE_KEY, provider)
+    stopTtsPlayback()
+    set({ ttsProvider: provider })
   },
   setTtsVoiceId: (voiceId) => {
     localStorage.setItem(TTS_VOICE_ID_STORAGE_KEY, voiceId)
     set({ ttsVoiceId: voiceId })
+  },
+  setTtsBrowserVoiceURI: (voiceURI) => {
+    localStorage.setItem(TTS_BROWSER_VOICE_URI_STORAGE_KEY, voiceURI)
+    set({ ttsBrowserVoiceURI: voiceURI })
+  },
+  setTtsBrowserRate: (rate) => {
+    const next = clampSpeechRate(rate)
+    localStorage.setItem(TTS_BROWSER_RATE_STORAGE_KEY, String(next))
+    set({ ttsBrowserRate: next })
+  },
+  setTtsBrowserPitch: (pitch) => {
+    const next = clampSpeechPitch(pitch)
+    localStorage.setItem(TTS_BROWSER_PITCH_STORAGE_KEY, String(next))
+    set({ ttsBrowserPitch: next })
+  },
+  setTtsBrowserVolume: (volume) => {
+    const next = clampSpeechVolume(volume)
+    localStorage.setItem(TTS_BROWSER_VOLUME_STORAGE_KEY, String(next))
+    set({ ttsBrowserVolume: next })
+  },
+  setWakePhraseEnabled: (enabled) => {
+    localStorage.setItem(WAKE_PHRASE_ENABLED_STORAGE_KEY, enabled ? 'true' : 'false')
+    set({ wakePhraseEnabled: enabled })
+  },
+  setWakePhrase: (phrase) => {
+    const next = normalizeWakePhrase(phrase) || DEFAULT_WAKE_PHRASE
+    localStorage.setItem(WAKE_PHRASE_STORAGE_KEY, next)
+    set({ wakePhrase: next })
   },
   setPrompts: (prompts, effective) => set({ prompts, effectivePrompts: effective }),
   setSettingsOpen: (open) => set({ settingsOpen: open }),
@@ -486,6 +594,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   startNewChat: () => {
     const { abortController, runAbortControllers } = get()
+    stopTtsPlayback()
     if (abortController) abortController.abort()
     for (const controller of runAbortControllers.values()) {
       controller.abort()

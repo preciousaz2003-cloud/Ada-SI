@@ -1,4 +1,5 @@
 import { cancelRun } from '../../api/client'
+import { stopTtsPlayback } from '../../lib/ttsPlayback'
 import { IconQuest } from '../icons/GamifiedIcons'
 import { runHasActiveStep, useAppStore } from '../../state/store'
 import { truncateText } from '../../utils/text'
@@ -27,6 +28,7 @@ export function ProcessPanel() {
   const activeRunId = useAppStore((s) => s.activeRunId)
 
   const stopProcessRun = (runId: string) => {
+    stopTtsPlayback()
     runAbortControllers.get(runId)?.abort()
     useAppStore.getState().clearRunAbortController(runId)
     void cancelRun(runId)
